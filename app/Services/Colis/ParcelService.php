@@ -26,31 +26,45 @@ class ParcelService
     ) {}
 
     /**
-     * Enregistre un colis sur un départ.
+     * Enregistre un colis sur une ligne — avec ou sans départ précis déjà
+     * connu. Si `departure_id` est fourni, le colis est immédiatement
+     * rattaché à ce départ (statut 'enregistre', capacité fret vérifiée et
+     * réservée, comme avant). Sinon, il reste au statut transitoire
+     * 'a_affecter' jusqu'à ce qu'un départ lui soit affecté (voir
+     * assignDeparture()) — aucune capacité à vérifier tant qu'aucun véhicule
+     * n'est encore associé.
      *
-     * Vérification de capacité faite deux fois, comme TicketService::issue() :
-     * une première fois HORS transaction (si elle échoue, l'alerte cargo_overflow
-     * doit être conservée — si elle était émise à l'intérieur d'une transaction
-     * qui échoue ensuite, le rollback annulerait aussi l'alerte), puis une
-     * seconde fois DANS la transaction avec lockForUpdate() pour la garantie
-     * de concurrence réelle.
+     * Vérification de capacité faite deux fois quand un départ est fourni,
+     * comme TicketService::issue() : une première fois HORS transaction (si
+     * elle échoue, l'alerte cargo_overflow doit être conservée — si elle
+     * était émise à l'intérieur d'une transaction qui échoue ensuite, le
+     * rollback annulerait aussi l'alerte), puis une seconde fois DANS la
+     * transaction avec lockForUpdate() pour la garantie de concurrence réelle.
      *
      * @throws \RuntimeException si le véhicule n'a pas de capacité fret configurée
-     *                            ou si elle est dépassée
+     *                            ou si elle est dépassée (seulement quand departure_id est fourni)
      */
     public function register(array $data, int $registeredBy): Parcel
     {
         $weight = (float) $data['weight_kg'];
+        $departureId = $data['departure_id'] ?? null;
 
-        // Vérifiée hors transaction — voir docblock.
-        $departure = Departure::findOrFail($data['departure_id']);
-        $this->assertCargoCapacity($departure, $weight);
+        // Vérifiée hors transaction — voir docblock. Uniquement si un départ
+        // précis est déjà connu : sans véhicule assigné, rien à vérifier.
+        $departure = null;
+        if ($departureId) {
+            $departure = Departure::findOrFail($departureId);
+            $this->assertCargoCapacity($departure, $weight);
+        }
 
-        return DB::transaction(function () use ($data, $registeredBy, $weight) {
-            $departure = Departure::lockForUpdate()->findOrFail($data['departure_id']);
-            $this->assertCargoCapacity($departure, $weight, dispatchAlert: false);
+        return DB::transaction(function () use ($data, $registeredBy, $weight, $departureId) {
+            $departure = null;
+            if ($departureId) {
+                $departure = Departure::lockForUpdate()->findOrFail($departureId);
+                $this->assertCargoCapacity($departure, $weight, dispatchAlert: false);
+            }
 
-            $newUsed = (float) $departure->cargo_used_kg + $weight;
+            $routeId = $departure ? $departure->route_id : (int) $data['route_id'];
 
             $fees = $this->pricing->calculate($weight, (float) $data['declared_value_fcfa']);
             $paymentResponsibility = $data['payment_responsibility'] ?? 'expediteur';
@@ -59,7 +73,8 @@ class ParcelService
             $parcel = Parcel::create([
                 'tracking_number'        => $this->nextTrackingNumber(),
                 'pickup_code'            => $this->generatePickupCode(),
-                'departure_id'           => $departure->id,
+                'departure_id'           => $departure?->id,
+                'route_id'               => $routeId,
                 'destination_stop_id'    => $data['destination_stop_id'] ?? null,
                 'sender_name'            => $data['sender_name'],
                 'sender_phone'           => $data['sender_phone'],
@@ -74,12 +89,14 @@ class ParcelService
                 'total_fee_fcfa'         => $fees['total_fee_fcfa'],
                 'payment_responsibility' => $paymentResponsibility,
                 'payment_status'         => $isPaidNow ? 'paid' : 'pending',
-                'status'                 => 'enregistre',
+                'status'                 => $departure ? 'enregistre' : 'a_affecter',
                 'registered_by'          => $registeredBy,
                 'registered_at'          => now(),
             ]);
 
-            $departure->update(['cargo_used_kg' => $newUsed]);
+            if ($departure) {
+                $departure->update(['cargo_used_kg' => (float) $departure->cargo_used_kg + $weight]);
+            }
 
             // Port payé : la recette est encaissée et reconnue immédiatement.
             // Port dû : aucune écriture avant le retrait (voir release()) —
@@ -98,7 +115,41 @@ class ParcelService
                 $parcel->update(['accounting_entry_id' => $entry->id]);
             }
 
-            return $parcel->fresh(['departure', 'destinationStop']);
+            return $parcel->fresh(['departure', 'route', 'destinationStop']);
+        });
+    }
+
+    /**
+     * Affecte un départ précis à un colis enregistré en 'a_affecter' (ligne
+     * connue, départ pas encore programmé au moment de l'enregistrement).
+     * Même vérification de capacité en deux temps que register().
+     *
+     * @throws \RuntimeException si le colis n'est pas en attente d'affectation,
+     *                            si le départ n'appartient pas à la même ligne,
+     *                            ou si la capacité fret est dépassée
+     */
+    public function assignDeparture(Parcel $parcel, int $departureId): Parcel
+    {
+        if (!$parcel->needsAssignment()) {
+            throw new \RuntimeException("Ce colis n'est pas en attente d'affectation (statut: {$parcel->status})");
+        }
+
+        $weight = (float) $parcel->weight_kg;
+
+        $departure = Departure::findOrFail($departureId);
+        if ($departure->route_id !== $parcel->route_id) {
+            throw new \RuntimeException("Ce départ n'appartient pas à la même ligne que le colis");
+        }
+        $this->assertCargoCapacity($departure, $weight);
+
+        return DB::transaction(function () use ($parcel, $departureId, $weight) {
+            $departure = Departure::lockForUpdate()->findOrFail($departureId);
+            $this->assertCargoCapacity($departure, $weight, dispatchAlert: false);
+
+            $departure->update(['cargo_used_kg' => (float) $departure->cargo_used_kg + $weight]);
+            $parcel->update(['departure_id' => $departure->id, 'status' => 'enregistre']);
+
+            return $parcel->fresh(['departure', 'route', 'destinationStop']);
         });
     }
 
@@ -179,7 +230,10 @@ class ParcelService
 
     /**
      * Annule un colis avant que son départ ne soit parti — libère la capacité
-     * fret réservée et contre-passe l'écriture comptable si déjà payé (port payé).
+     * fret réservée (si un départ était déjà affecté) et contre-passe
+     * l'écriture comptable si déjà payé (port payé). Un colis 'a_affecter'
+     * (pas encore de départ, donc pas encore de capacité réservée) est
+     * toujours annulable.
      *
      * @throws \RuntimeException si le colis n'est plus annulable
      */
@@ -187,12 +241,15 @@ class ParcelService
     {
         $parcel->loadMissing('departure');
 
-        if ($parcel->status !== 'enregistre' || !in_array($parcel->departure->status, ['scheduled', 'boarding'], true)) {
+        $departureStillOpen = !$parcel->departure || in_array($parcel->departure->status, ['scheduled', 'boarding'], true);
+        if (!in_array($parcel->status, ['enregistre', 'a_affecter'], true) || !$departureStillOpen) {
             throw new \RuntimeException('Ce colis ne peut plus être annulé (départ déjà en cours ou colis déjà traité)');
         }
 
         return DB::transaction(function () use ($parcel, $reason) {
-            Departure::where('id', $parcel->departure_id)->decrement('cargo_used_kg', (float) $parcel->weight_kg);
+            if ($parcel->departure_id) {
+                Departure::where('id', $parcel->departure_id)->decrement('cargo_used_kg', (float) $parcel->weight_kg);
+            }
 
             if ($parcel->payment_status === 'paid') {
                 $this->accounting->post(

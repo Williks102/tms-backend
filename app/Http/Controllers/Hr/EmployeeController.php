@@ -133,6 +133,12 @@ class EmployeeController extends Controller
                 'documents',
             ]);
 
+            // Driver::$hidden masque le salaire par défaut (voir DriverController) —
+            // cette route entière est déjà réservée à role:manager,rh (routes/api.php),
+            // donc pas de vérification conditionnelle à faire ici, contrairement à
+            // DriverController::canViewSalary() qui sert des routes ouvertes à tous.
+            $driver->makeVisible(['base_salary_fcfa', 'parts_fiscales']);
+
             return response()->json(['type' => 'driver', 'employee' => $driver]);
         }
 

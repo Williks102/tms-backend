@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class Parcel extends Model
 {
     protected $fillable = [
-        'tracking_number', 'pickup_code', 'departure_id', 'destination_stop_id',
+        'tracking_number', 'pickup_code', 'departure_id', 'route_id', 'destination_stop_id',
         'sender_name', 'sender_phone', 'recipient_name', 'recipient_phone',
         'category', 'description', 'weight_kg', 'declared_value_fcfa',
         'transport_fee_fcfa', 'insurance_fee_fcfa', 'total_fee_fcfa',
@@ -37,6 +37,7 @@ class Parcel extends Model
     // ── Relations ──────────────────────────────────────────────────────
 
     public function departure(): BelongsTo       { return $this->belongsTo(Departure::class); }
+    public function route(): BelongsTo           { return $this->belongsTo(Route::class); }
     public function destinationStop(): BelongsTo { return $this->belongsTo(RouteStop::class, 'destination_stop_id'); }
     public function registeredBy(): BelongsTo    { return $this->belongsTo(User::class, 'registered_by'); }
     public function releasedBy(): BelongsTo      { return $this->belongsTo(User::class, 'released_by'); }
@@ -49,6 +50,7 @@ class Parcel extends Model
 
     // ── Helpers ────────────────────────────────────────────────────────
 
-    public function isPending(): bool      { return $this->status === 'enregistre'; }
-    public function canBeReleased(): bool  { return $this->status === 'arrive'; }
+    public function isPending(): bool        { return $this->status === 'enregistre'; }
+    public function canBeReleased(): bool    { return $this->status === 'arrive'; }
+    public function needsAssignment(): bool  { return $this->status === 'a_affecter'; }
 }

@@ -216,6 +216,7 @@ Route::prefix('v1')->middleware(['auth:sanctum', 'subscription.active'])->group(
         Route::get('/{parcel}',              [ParcelController::class, 'show']);
         Route::post('/{parcel}/release',     [ParcelController::class, 'release']);
         Route::patch('/{parcel}/cancel',     [ParcelController::class, 'cancel']);
+        Route::patch('/{parcel}/assign-departure', [ParcelController::class, 'assignDeparture']);
         Route::patch('/{parcel}/exception',  [ParcelController::class, 'markException'])->middleware('role:manager');
         Route::post('/{parcel}/media',       [ParcelController::class, 'uploadMedia']);
         Route::get('/{parcel}/media/{media}/download', [ParcelController::class, 'downloadMedia']);

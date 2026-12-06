@@ -21,10 +21,11 @@ class ParcelController extends Controller
     // GET /api/v1/colis
     public function index(Request $request): JsonResponse
     {
-        $query = Parcel::with(['departure.route', 'destinationStop', 'registeredBy', 'releasedBy']);
+        $query = Parcel::with(['departure.route', 'route', 'destinationStop', 'registeredBy', 'releasedBy']);
 
         if ($request->filled('status'))       $query->where('status', $request->status);
         if ($request->filled('departure_id')) $query->where('departure_id', $request->integer('departure_id'));
+        if ($request->filled('route_id'))     $query->where('route_id', $request->integer('route_id'));
         if ($request->filled('search')) {
             $term = $request->string('search');
             $query->where(fn ($q) => $q
@@ -56,7 +57,8 @@ class ParcelController extends Controller
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'departure_id'           => 'required|exists:departures,id',
+            'route_id'               => 'required|exists:routes,id',
+            'departure_id'           => 'nullable|exists:departures,id',
             'destination_stop_id'    => 'nullable|integer|exists:route_stops,id',
             'sender_name'            => 'required|string|max:150',
             'sender_phone'           => 'required|string|max:30',
@@ -85,8 +87,26 @@ class ParcelController extends Controller
     public function show(Parcel $parcel): JsonResponse
     {
         return response()->json([
-            'parcel' => $parcel->load(['departure.route', 'destinationStop', 'registeredBy', 'releasedBy', 'media']),
+            'parcel' => $parcel->load(['departure.route', 'route', 'destinationStop', 'registeredBy', 'releasedBy', 'media']),
         ]);
+    }
+
+    // PATCH /api/v1/colis/{parcel}/assign-departure — colis 'a_affecter'
+    // (ligne connue, départ pas encore choisi à l'enregistrement) → on lui
+    // affecte maintenant un départ précis de la même ligne.
+    public function assignDeparture(Request $request, Parcel $parcel): JsonResponse
+    {
+        $data = $request->validate([
+            'departure_id' => 'required|exists:departures,id',
+        ]);
+
+        try {
+            $parcel = $this->service->assignDeparture($parcel, (int) $data['departure_id']);
+
+            return response()->json(['message' => 'Départ affecté au colis', 'parcel' => $parcel]);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
     }
 
     // POST /api/v1/colis/scan-arrival
@@ -183,7 +203,7 @@ class ParcelController extends Controller
     // GET /api/v1/colis/track/{tracking_number} — PUBLIC, hors auth:sanctum
     public function publicTrack(string $trackingNumber): JsonResponse
     {
-        $parcel = Parcel::with('departure.route')->where('tracking_number', $trackingNumber)->firstOrFail();
+        $parcel = Parcel::with(['departure.route', 'route'])->where('tracking_number', $trackingNumber)->firstOrFail();
 
         return response()->json(['parcel' => new ParcelTrackResource($parcel)]);
     }

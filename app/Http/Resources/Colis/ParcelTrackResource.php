@@ -19,9 +19,12 @@ class ParcelTrackResource extends JsonResource
             'status'          => $this->status,
             'category'        => $this->category,
 
-            'route' => $this->whenLoaded('departure', fn () => $this->departure?->route ? [
-                'origin_city'      => $this->departure->route->origin_city,
-                'destination_city' => $this->departure->route->destination_city,
+            // route directe (toujours connue, même colis 'a_affecter' sans
+            // départ) prioritaire sur route.departure (même valeur une fois
+            // affecté, mais route_id est la référence stable — voir Parcel::route()).
+            'route' => $this->whenLoaded('route', fn () => $this->route ? [
+                'origin_city'      => $this->route->origin_city,
+                'destination_city' => $this->route->destination_city,
             ] : null),
 
             'sender_name'    => $this->sender_name,
